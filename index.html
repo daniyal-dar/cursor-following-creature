@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Reptile Interactive Cursor Exact Replica</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background-color: #05070a; overflow: hidden; cursor: crosshair; }
+    canvas { display: block; }
+  </style>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+
+  <script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+
+    let width = (canvas.width = window.innerWidth);
+    let height = (canvas.height = window.innerHeight);
+
+    window.addEventListener('resize', () => {
+      width = canvas.width = window.innerWidth;
+      height = canvas.height = window.innerHeight;
+    });
+
+    const target = { x: width / 2, y: height / 2 };
+    const headPos = { x: width / 2, y: height / 2 };
+
+    window.addEventListener('mousemove', (e) => {
+      target.x = e.clientX;
+      target.y = e.clientY;
+    });
+
+    // Spine Segment with strict distance enforcement (prevents high-speed tearing)
+    class Segment {
+      constructor(x, y, length) {
+        this.x = x;
+        this.y = y;
+        this.length = length;
+        this.angle = 0;
+      }
+
+      follow(tx, ty) {
+        const dx = tx - this.x;
+        const dy = ty - this.y;
+        this.angle = Math.atan2(dy, dx);
+        
+        // Lock position precisely at fixed length distance from parent
+        this.x = tx - Math.cos(this.angle) * this.length;
+        this.y = ty - Math.sin(this.angle) * this.length;
+      }
+    }
+
+    // Stable 2-Joint Limb IK with max-reach clamping
+    class Leg {
+      constructor(spineSegment, side, angleOffset, upperLen, lowerLen, gaitGroup) {
+        this.spineSegment = spineSegment;
+        this.side = side; // 1 = right, -1 = left
+        this.angleOffset = angleOffset;
+        this.upperLen = upperLen;
+        this.lowerLen = lowerLen;
+        this.totalLen = upperLen + lowerLen;
+        this.gaitGroup = gaitGroup;
+
+        this.footX = spineSegment.x;
+        this.footY = spineSegment.y;
+        this.stepStartX = spineSegment.x;
+        this.stepStartY = spineSegment.y;
+        this.stepTargetX = spineSegment.x;
+        this.stepTargetY = spineSegment.y;
+
+        this.stepping = false;
+        this.stepProgress = 0;
+      }
+
+      getIdealFootPosition() {
+        const baseAngle = this.spineSegment.angle + (this.side * this.angleOffset);
+        return {
+          x: this.spineSegment.x + Math.cos(baseAngle) * (this.totalLen * 0.75),
+          y: this.spineSegment.y + Math.sin(baseAngle) * (this.totalLen * 0.75)
+        };
+      }
+
+      update(canStep) {
+        const ideal = this.getIdealFootPosition();
+        const distToIdeal = Math.hypot(ideal.x - this.footX, ideal.y - this.footY);
+
+        // Trigger step if stretched beyond comfort zone
+        if (distToIdeal > this.totalLen * 0.45 && canStep && !this.stepping) {
+          this.stepping = true;
+          this.stepProgress = 0;
+          this.stepStartX = this.footX;
+          this.stepStartY = this.footY;
+          this.stepTargetX = ideal.x;
+          this.stepTargetY = ideal.y;
+        }
+
+        if (this.stepping) {
+          this.stepProgress += 0.12; // Fast step response
+          if (this.stepProgress >= 1) {
+            this.stepProgress = 1;
+            this.stepping = false;
+          }
+
+          this.footX = this.stepStartX + (this.stepTargetX - this.stepStartX) * this.stepProgress;
+          this.footY = this.stepStartY + (this.stepTargetY - this.stepStartY) * this.stepProgress;
+        }
+
+        // Hard Clamp: Stop leg from stretching infinitely when moving fast
+        const currentDist = Math.hypot(this.footX - this.spineSegment.x, this.footY - this.spineSegment.y);
+        const maxDist = this.totalLen * 0.92;
+        if (currentDist > maxDist) {
+          const angle = Math.atan2(this.footY - this.spineSegment.y, this.footX - this.spineSegment.x);
+          this.footX = this.spineSegment.x + Math.cos(angle) * maxDist;
+          this.footY = this.spineSegment.y + Math.sin(angle) * maxDist;
+        }
+
+        this.draw();
+      }
+
+      draw() {
+        const startX = this.spineSegment.x;
+        const startY = this.spineSegment.y;
+
+        const dx = this.footX - startX;
+        const dy = this.footY - startY;
+        const dist = Math.hypot(dx, dy);
+
+        const angle = Math.atan2(dy, dx);
+        const clampedDist = Math.min(dist, this.totalLen * 0.95);
+
+        // Law of Cosines Inverse Kinematics
+        const a = this.upperLen;
+        const b = this.lowerLen;
+        const c = clampedDist;
+
+        const cosAngleA = Math.max(-1, Math.min(1, (a * a + c * c - b * b) / (2 * a * c)));
+        const angleA = Math.acos(cosAngleA);
+
+        const kneeAngle = angle + (this.side * angleA);
+        const kneeX = startX + Math.cos(kneeAngle) * a;
+        const kneeY = startY + Math.sin(kneeAngle) * a;
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.2;
+
+        // Leg Lines
+        ctx.beginPath();
+        ctx.moveTo(startX, startY);
+        ctx.lineTo(kneeX, kneeY);
+        ctx.lineTo(this.footX, this.footY);
+        ctx.stroke();
+
+        // 3 Spread Claws
+        const footAngle = Math.atan2(this.footY - kneeY, this.footX - kneeX);
+        const clawLength = 7;
+
+        for (let i = -1; i <= 1; i++) {
+          const clawA = footAngle + (i * Math.PI / 5);
+          ctx.beginPath();
+          ctx.moveTo(this.footX, this.footY);
+          ctx.lineTo(
+            this.footX + Math.cos(clawA) * clawLength,
+            this.footY + Math.sin(clawA) * clawLength
+          );
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Spine Configuration: 25 Body/Rib Segments + 25 Tail Segments (Total = 50)
+    const bodySegmentCount = 25;
+    const tailSegmentCount = 25;
+    const totalSegments = bodySegmentCount + tailSegmentCount;
+    const segmentLength = 7;
+    const segments = [];
+
+    for (let i = 0; i < totalSegments; i++) {
+      segments.push(new Segment(width / 2, height / 2, segmentLength));
+    }
+
+    // Attach 6 Leg Pairs across the main body area
+    const legs = [];
+    const legSpineIndices = [3, 7, 11, 15, 19, 23];
+
+    legSpineIndices.forEach((segIdx, pairIdx) => {
+      const gaitGroup = pairIdx % 2;
+      const angleOffset = Math.PI / 2.2;
+      const upperLen = 22;
+      const lowerLen = 24;
+
+      legs.push(new Leg(segments[segIdx], 1, angleOffset, upperLen, lowerLen, gaitGroup));
+      legs.push(new Leg(segments[segIdx], -1, angleOffset, upperLen, lowerLen, gaitGroup));
+    });
+
+    let gaitTimer = 0;
+    let gaitGroup = 0;
+
+    function animate() {
+      // Clear canvas cleanly without excessive motion trail blur
+      ctx.fillStyle = '#05070a';
+      ctx.fillRect(0, 0, width, height);
+
+      // Smooth Capped Velocity Head Movement (Prevents high speed glitching)
+      const dx = target.x - headPos.x;
+      const dy = target.y - headPos.y;
+      const distToMouse = Math.hypot(dx, dy);
+
+      // Speed is capped so fast cursor flicks don't warp the skeleton physics
+      const maxSpeed = 16;
+      const stepSpeed = Math.min(distToMouse * 0.06, maxSpeed);
+
+      if (distToMouse > 0.1) {
+        const moveAngle = Math.atan2(dy, dx);
+        headPos.x += Math.cos(moveAngle) * stepSpeed;
+        headPos.y += Math.sin(moveAngle) * stepSpeed;
+      }
+
+      // Dynamic Gait Timing
+      if (distToMouse > 2) {
+        gaitTimer += 0.08;
+        if (gaitTimer >= 1) {
+          gaitTimer = 0;
+          gaitGroup = gaitGroup === 0 ? 1 : 0;
+        }
+      }
+
+      // Update Backbone Chain
+      segments[0].follow(headPos.x, headPos.y);
+      for (let i = 1; i < segments.length; i++) {
+        segments[i].follow(segments[i - 1].x, segments[i - 1].y);
+      }
+
+      // Update Legs
+      legs.forEach((leg) => {
+        leg.update(leg.gaitGroup === gaitGroup);
+      });
+
+      // Draw Main Backbone Centerline
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(segments[0].x, segments[0].y);
+      for (let i = 1; i < segments.length; i++) {
+        ctx.lineTo(segments[i].x, segments[i].y);
+      }
+      ctx.stroke();
+
+      // Draw Curved Ribs (Only on main body, tapering smoothly into tail)
+      for (let i = 2; i < bodySegmentCount; i++) {
+        const seg = segments[i];
+        
+        // Rib scale peaks mid-body and tapers off down towards the tail
+        const ribScale = Math.sin((i / bodySegmentCount) * Math.PI);
+        const ribRadius = ribScale * 16 + 2;
+        const perpAngle = seg.angle + Math.PI / 2;
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+
+        const sweepX = Math.cos(seg.angle - Math.PI) * 2.5;
+        const sweepY = Math.sin(seg.angle - Math.PI) * 2.5;
+
+        const rx1 = seg.x + Math.cos(perpAngle) * ribRadius;
+        const ry1 = seg.y + Math.sin(perpAngle) * ribRadius;
+        const rx2 = seg.x - Math.cos(perpAngle) * ribRadius;
+        const ry2 = seg.y - Math.sin(perpAngle) * ribRadius;
+
+        ctx.moveTo(rx1 + sweepX, ry1 + sweepY);
+        ctx.quadraticCurveTo(seg.x, seg.y, rx2 + sweepX, ry2 + sweepY);
+        ctx.stroke();
+      }
+
+      // Draw Tapering Tail Vertebrae Lines
+      for (let i = bodySegmentCount; i < totalSegments; i++) {
+        const seg = segments[i];
+        const tailProgress = (i - bodySegmentCount) / tailSegmentCount;
+        const tailRadius = (1 - tailProgress) * 4; // Tapers from width 4 down to 0 at tip
+        const perpAngle = seg.angle + Math.PI / 2;
+
+        if (tailRadius > 0.5) {
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 0.7;
+          ctx.beginPath();
+          ctx.moveTo(seg.x + Math.cos(perpAngle) * tailRadius, seg.y + Math.sin(perpAngle) * tailRadius);
+          ctx.lineTo(seg.x - Math.cos(perpAngle) * tailRadius, seg.y - Math.sin(perpAngle) * tailRadius);
+          ctx.stroke();
+        }
+      }
+
+      // Draw Skull
+      const head = segments[0];
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(head.x, head.y, 3.5, 0, Math.PI * 2);
+      ctx.stroke();
+
+      requestAnimationFrame(animate);
+    }
+
+    animate();
+  </script>
+</body>
+</html>
