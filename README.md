@@ -1,3 +1,4 @@
+<!-- SEO Keywords: cursor following creature, interactive javascript animation, procedural animation, inverse kinematics javascript, canvas mouse tracker, creative coding project, html css js animation -->
 # 🦎 Cursor Following Creature
 
 > An interactive procedural animation built from scratch featuring a segmented creature that dynamically follows your mouse cursor in real-time.
